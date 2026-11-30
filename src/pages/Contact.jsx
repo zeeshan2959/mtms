@@ -1,5 +1,6 @@
 import React from 'react';
 import CalendlyEmbed from '../components/ui/CalendlyEmbed';
+import ContactForm from '../components/ui/ContactForm';
 import { useMediaQuery } from 'react-responsive';
 import AnimatedText from '../components/ui/AnimatedText';
 import Reveal from '../components/ui/Reveal';
@@ -9,7 +10,7 @@ function Contact() {
   const isWide = useMediaQuery({ minWidth: 1701 });
 
   return (
-    <div className="w-full min-w-0 pb-10">
+    <div className="w-full min-w-0 pb-12">
       <AnimatedText
         as="h1"
         text="Contact"
@@ -25,9 +26,15 @@ function Contact() {
         Schedule a Discussion with MTMS Engineering
       </p>
 
-      <Reveal y={24} duration={0.8} className="w-full">
-        <CalendlyEmbed />
-      </Reveal>
+      <div className="space-y-12 md:space-y-14">
+        <Reveal y={24} duration={0.8} className="w-full">
+          <CalendlyEmbed />
+        </Reveal>
+
+        <Reveal y={24} duration={0.8} start="top 95%" className="w-full">
+          <ContactForm />
+        </Reveal>
+      </div>
     </div>
   );
 }

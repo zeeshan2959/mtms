@@ -1,6 +1,14 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Clock, Video, Calendar, ChevronLeft, ChevronRight, ArrowLeft, CheckCircle2, Globe } from 'lucide-react';
 import imgLogo from '/Logo.svg';
+import {
+  OFFICE_TIMEZONES,
+  getDefaultOfficeTimeZone,
+  formatLiveOfficeTime,
+  convertSlotToTimeZone,
+} from '../../lib/timezoneUtils';
+import { sendContactEmail, buildMailtoHref } from '../../lib/sendContactEmail';
+import FormStatusBanner from './FormStatusBanner';
 
 const TIME_SLOTS = [
   '09:00 AM',
@@ -15,22 +23,24 @@ const TIME_SLOTS = [
 
 const DAYS_OF_WEEK = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 
-const USER_TIMEZONE =
-  typeof Intl !== 'undefined' && Intl.DateTimeFormat
-    ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-    : 'UTC';
+function getDefaultBookingDate() {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return d;
+}
 
 export default function CalendlyEmbed({ className = '', style = {} }) {
-  const [currentDate, setCurrentDate] = useState(new Date());
-  const [selectedDate, setSelectedDate] = useState(() => {
-    // Default to tomorrow or next business day
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d;
+  const [selectedDate, setSelectedDate] = useState(getDefaultBookingDate);
+  const [currentDate, setCurrentDate] = useState(() => {
+    const initial = getDefaultBookingDate();
+    return new Date(initial.getFullYear(), initial.getMonth(), 1);
   });
   const [selectedTime, setSelectedTime] = useState('10:00 AM');
+  const [selectedTimeZone, setSelectedTimeZone] = useState(getDefaultOfficeTimeZone);
+  const [now, setNow] = useState(() => new Date());
   const [step, setStep] = useState('datetime'); // 'datetime' | 'details' | 'confirmed'
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -38,6 +48,30 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
     phone: '',
     notes: '',
   });
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const activeOffice = useMemo(
+    () => OFFICE_TIMEZONES.find((tz) => tz.timeZone === selectedTimeZone) ?? OFFICE_TIMEZONES[0],
+    [selectedTimeZone]
+  );
+
+  const pairedOffice = useMemo(
+    () => OFFICE_TIMEZONES.find((tz) => tz.timeZone !== selectedTimeZone) ?? OFFICE_TIMEZONES[1],
+    [selectedTimeZone]
+  );
+
+  const liveOfficeClocks = useMemo(
+    () =>
+      OFFICE_TIMEZONES.map((tz) => ({
+        ...tz,
+        live: formatLiveOfficeTime(now, tz.timeZone),
+      })),
+    [now]
+  );
 
   // Calendar calculations
   const year = currentDate.getFullYear();
@@ -122,41 +156,89 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
     });
   }, [selectedDate]);
 
+  const slotSummary = useMemo(() => {
+    const activeSlot = convertSlotToTimeZone(
+      selectedDate,
+      selectedTime,
+      selectedTimeZone,
+      selectedTimeZone
+    );
+    const pairedSlot = convertSlotToTimeZone(
+      selectedDate,
+      selectedTime,
+      selectedTimeZone,
+      pairedOffice.timeZone
+    );
+    const pakistanSlot = convertSlotToTimeZone(
+      selectedDate,
+      selectedTime,
+      selectedTimeZone,
+      'Asia/Karachi'
+    );
+    const italySlot = convertSlotToTimeZone(
+      selectedDate,
+      selectedTime,
+      selectedTimeZone,
+      'Europe/Rome'
+    );
+
+    return { activeSlot, pairedSlot, pakistanSlot, italySlot };
+  }, [selectedDate, selectedTime, selectedTimeZone, pairedOffice.timeZone]);
+
   const handleScheduleSubmit = async (e) => {
     e.preventDefault();
     setIsSubmitting(true);
+    setSubmitError(null);
+
+    const trimmedName = formData.name.trim();
+    const trimmedEmail = formData.email.trim();
+    const trimmedPhone = formData.phone.trim() || 'Not provided';
+    const trimmedNotes = formData.notes.trim() || 'No additional notes provided.';
+    const pakistanTimeLabel = `${slotSummary.pakistanSlot.time} (${slotSummary.pakistanSlot.dateLabel}, ${slotSummary.pakistanSlot.offset})`;
+    const italyTimeLabel = `${slotSummary.italySlot.time} (${slotSummary.italySlot.dateLabel}, ${slotSummary.italySlot.offset})`;
+    const subject = `New Engineering Meeting Request: ${trimmedName} (${formattedSelectedDate}, ${selectedTime} ${activeOffice.country})`;
+
+    const mailtoHref = buildMailtoHref(subject, {
+      Name: trimmedName,
+      Email: trimmedEmail,
+      Phone: trimmedPhone,
+      'Selected Date': formattedSelectedDate,
+      'Selected Time Zone': `${activeOffice.country} (${activeOffice.timeZone})`,
+      'Pakistan Time (PKT)': pakistanTimeLabel,
+      'Italy Time (Rome)': italyTimeLabel,
+      Notes: trimmedNotes,
+    });
 
     try {
-      // 12-hour to 24-hour conversion for ISO string
-      const [rawTime, modifier] = selectedTime.split(' ');
-      let [hours, minutes] = rawTime.split(':').map(Number);
-      if (modifier === 'PM' && hours < 12) hours += 12;
-      if (modifier === 'AM' && hours === 12) hours = 0;
+      const payload = new FormData();
+      payload.append('name', trimmedName);
+      payload.append('email', trimmedEmail);
+      payload.append('phone', trimmedPhone);
+      payload.append('selected_date', formattedSelectedDate);
+      payload.append(
+        'selected_time_zone',
+        `${activeOffice.country} (${activeOffice.timeZone})`
+      );
+      payload.append(
+        'requested_time',
+        `${selectedTime} (${slotSummary.activeSlot.abbrev}, ${slotSummary.activeSlot.offset})`
+      );
+      payload.append('pakistan_time', pakistanTimeLabel);
+      payload.append('italy_time', italyTimeLabel);
+      payload.append('notes', trimmedNotes);
+      payload.append('subject', subject);
+      payload.append('from_name', 'MTMS Engineering Scheduler');
 
-      const dateStr = selectedDate.toISOString().split('T')[0];
-      const timeStr = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:00`;
-      const startDateTime = `${dateStr}T${timeStr}`;
-
-      const payload = {
-        fullName: formData.name,
-        email: formData.email,
-        number: formData.phone || '',
-        message: formData.notes || '',
-        startDateTime,
-        timeZone: USER_TIMEZONE,
-      };
-
-      // Call API if server is running
-      await fetch('/api/schedule-teams', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => {});
-    } catch {
-      // Gracefully continue to confirmation screen
+      await sendContactEmail(payload);
+      setStep('confirmed');
+    } catch (error) {
+      setSubmitError({
+        type: 'error',
+        text: error?.message || 'Unexpected error while sending scheduling request.',
+        mailtoHref,
+      });
     } finally {
       setIsSubmitting(false);
-      setStep('confirmed');
     }
   };
 
@@ -232,12 +314,50 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
               {selectedDate && selectedTime && (
                 <div className="flex items-start gap-2.5 text-[#9ef0fa] pt-3 border-t border-white/10 font-medium">
                   <Calendar size={16} className="text-[#70d2e3] shrink-0 mt-0.5" />
-                  <div className="leading-tight">
+                  <div className="leading-tight space-y-1">
                     <p>{formattedSelectedDate}</p>
-                    <p className="text-xs text-[#70d2e3] mt-0.5">{selectedTime} ({USER_TIMEZONE})</p>
+                    <p className="text-xs text-[#70d2e3]">
+                      {slotSummary.activeSlot.time} · {activeOffice.country} ({slotSummary.activeSlot.abbrev}, {slotSummary.activeSlot.offset})
+                    </p>
+                    <p className="text-[11px] text-white/60 font-normal">
+                      {pairedOffice.country}: {slotSummary.pairedSlot.time} · {slotSummary.pairedSlot.dateLabel} ({slotSummary.pairedSlot.offset})
+                    </p>
                   </div>
                 </div>
               )}
+
+              {/* Live Office Clocks: Pakistan & Italy */}
+              <div className="pt-3 border-t border-white/10">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-white/50 mb-2">
+                  Office Time Zones
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {liveOfficeClocks.map((office) => {
+                    const isActive = office.timeZone === selectedTimeZone;
+                    return (
+                      <div
+                        key={office.id}
+                        className={`rounded-xl border px-2.5 py-2 transition ${
+                          isActive
+                            ? 'border-[#70d2e3]/50 bg-[#70d2e3]/10'
+                            : 'border-white/10 bg-white/[0.04]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-semibold text-white">{office.country}</span>
+                          <span className="text-[10px] text-[#70d2e3]">{office.live.abbrev}</span>
+                        </div>
+                        <p className="text-xs font-semibold text-white/90 mt-0.5 tabular-nums">
+                          {office.live.time}
+                        </p>
+                        <p className="text-[10px] text-white/50">
+                          {office.live.offset}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Short description */}
@@ -247,7 +367,7 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
           </div>
 
           <div className="mt-8 pt-4 border-t border-white/10 flex items-center justify-between text-[11px] text-white/45 font-sans">
-            <span>MTMS Medical Training Management</span>
+            <span>MTMS Engineering</span>
             <span className="text-[#70d2e3]/75 font-medium">Verified Partner</span>
           </div>
         </div>
@@ -351,20 +471,57 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                 </div>
               </div>
 
+              {/* Time Zone Selector: Pakistan & Italy */}
+              <div className="mt-5 pt-4 border-t border-white/10 font-sans">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-white/85">
+                    <Globe size={13} className="text-[#70d2e3]" />
+                    Time Zone
+                  </span>
+                  <span className="text-[11px] text-white/50">Pakistan &amp; Italy</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {liveOfficeClocks.map((office) => {
+                    const isActive = office.timeZone === selectedTimeZone;
+                    return (
+                      <button
+                        key={office.id}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => setSelectedTimeZone(office.timeZone)}
+                        className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left transition-all duration-200 ${
+                          isActive
+                            ? 'border-[#70d2e3] bg-[#70d2e3]/20 text-white shadow-[inset_0_1px_0_rgba(112,210,227,0.35)]'
+                            : 'border-white/15 bg-white/[0.06] text-white/80 hover:border-white/30 hover:bg-white/[0.12]'
+                        }`}
+                      >
+                        <div>
+                          <p className="text-xs font-semibold leading-tight">{office.country}</p>
+                          <p className="text-[10px] text-white/55 mt-0.5">
+                            {office.city} · {office.live.offset}
+                          </p>
+                        </div>
+                        <span className={`text-xs font-semibold tabular-nums ${isActive ? 'text-[#9ef0fa]' : 'text-white/75'}`}>
+                          {office.live.time}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Next Button */}
               <button
                 type="button"
-                onClick={() => setStep('details')}
+                onClick={() => {
+                  setSubmitError(null);
+                  setStep('details');
+                }}
                 className="mt-6 w-full rounded-full border border-white/35 bg-[linear-gradient(120deg,rgba(85,182,200,0.45),rgba(17,66,85,0.7))] py-2.5 text-sm font-semibold text-white shadow-[0_10px_28px_rgba(0,0,0,0.2),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl transition-all duration-300 hover:border-[#70d2e3]/70 hover:shadow-[0_14px_32px_rgba(0,0,0,0.28),0_0_20px_rgba(85,182,200,0.2)] focus:outline-none"
                 style={{ fontFamily: 'Poppins, sans-serif' }}
               >
                 Next: Enter Details
               </button>
-
-              <div className="mt-4 flex items-center justify-center gap-1.5 text-[11px] text-white/45 font-sans">
-                <Globe size={13} className="text-[#70d2e3]" />
-                <span>Time zone: {USER_TIMEZONE}</span>
-              </div>
             </div>
           )}
 
@@ -373,7 +530,10 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
             <div>
               <button
                 type="button"
-                onClick={() => setStep('datetime')}
+                onClick={() => {
+                  setSubmitError(null);
+                  setStep('datetime');
+                }}
                 className="flex items-center gap-1.5 text-xs font-semibold text-[#70d2e3] hover:text-cyan-200 transition-colors mb-4 font-sans"
               >
                 <ArrowLeft size={14} /> Back to calendar
@@ -451,8 +611,10 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                   className="mt-2 w-full rounded-full border border-white/35 bg-[linear-gradient(120deg,rgba(85,182,200,0.45),rgba(17,66,85,0.7))] py-2.5 text-sm font-semibold text-white shadow-[0_10px_28px_rgba(0,0,0,0.2),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl transition-all duration-300 hover:border-[#70d2e3]/70 hover:shadow-[0_14px_32px_rgba(0,0,0,0.28),0_0_20px_rgba(85,182,200,0.2)] focus:outline-none disabled:opacity-50"
                   style={{ fontFamily: 'Poppins, sans-serif' }}
                 >
-                  {isSubmitting ? 'Scheduling...' : 'Schedule Event'}
+                  {isSubmitting ? 'Sending Request...' : 'Schedule Event'}
                 </button>
+
+                <FormStatusBanner status={submitError} />
               </form>
             </div>
           )}
@@ -466,11 +628,11 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
               </div>
 
               <h3 className="text-xl sm:text-2xl font-bold text-white font-display mb-2">
-                You are Scheduled!
+                Meeting Request Sent!
               </h3>
               <p className="text-sm text-white/70 max-w-sm mb-6 leading-relaxed">
-                A calendar invitation and conference link have been prepared for{' '}
-                <span className="text-[#9ef0fa] font-semibold">{formData.email}</span>.
+                Your discussion request for{' '}
+                <span className="text-[#9ef0fa] font-semibold">{formData.email}</span> has been emailed to MTMS Engineering.
               </p>
 
               <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-white/[0.06] p-4 text-left space-y-2 mb-6">
@@ -478,9 +640,12 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                   <Calendar size={14} className="text-[#70d2e3]" />
                   <span>{formattedSelectedDate}</span>
                 </div>
-                <div className="flex items-center gap-2 text-xs text-white/80">
-                  <Clock size={14} className="text-[#70d2e3]" />
-                  <span>{selectedTime} ({USER_TIMEZONE})</span>
+                <div className="flex items-start gap-2 text-xs text-white/80">
+                  <Clock size={14} className="text-[#70d2e3] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p>Pakistan: {slotSummary.pakistanSlot.time} ({slotSummary.pakistanSlot.dateLabel}, {slotSummary.pakistanSlot.offset})</p>
+                    <p className="text-white/65">Italy: {slotSummary.italySlot.time} ({slotSummary.italySlot.dateLabel}, {slotSummary.italySlot.offset})</p>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2 text-xs text-white/80">
                   <Video size={14} className="text-[#70d2e3]" />
@@ -491,6 +656,7 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
               <button
                 type="button"
                 onClick={() => {
+                  setSubmitError(null);
                   setStep('datetime');
                   setFormData({ name: '', email: '', phone: '', notes: '' });
                 }}
