@@ -1,5 +1,5 @@
 export const CONTACT_RECIPIENT_EMAIL = 'sales@mtmsengineering.com';
-export const WEB3FORMS_ACCESS_KEY = 'e1000b4b-c4ea-4830-a22a-9bb220748e55';
+export const WEB3FORMS_ACCESS_KEY = '74627120-5513-4bbc-b048-51d498e41ee6';
 export const WEB3FORMS_ENDPOINT = 'https://api.web3forms.com/submit';
 
 function buildSanitizedFormData(inputFormData) {
