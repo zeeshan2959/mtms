@@ -1,65 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, CalendarDays, Globe2 } from 'lucide-react';
+import { CalendarDays, Globe2 } from 'lucide-react';
 
-const CALENDLY_URL = 'https://calendly.com/mqmtms';
 const CALENDLY_WIDGET_URL =
-  `${CALENDLY_URL}?background_color=07101c&text_color=f4fbff&primary_color=70d2e3`;
-const CALENDLY_SCRIPT_URL = 'https://assets.calendly.com/assets/external/widget.js';
-const CALENDLY_STYLESHEET_URL = 'https://assets.calendly.com/assets/external/widget.css';
+  'https://calendly.com/mqmtms/discussion-with-mtms-engineering?background_color=07101c&text_color=f4fbff&primary_color=70d2e3&hide_event_type_details=1&hide_landing_page_details=1&hide_gdpr_banner=1';
 
 export default function CalendlyEmbed({ className = '', style = {} }) {
-  const widgetRef = useRef(null);
-  const [loadError, setLoadError] = useState(false);
-
-  useEffect(() => {
-    let isMounted = true;
-    const widgetElement = widgetRef.current;
-
-    const initializeWidget = () => {
-      if (!isMounted || !widgetElement) return;
-      if (!window.Calendly?.initInlineWidget) {
-        setLoadError(true);
-        return;
-      }
-
-      window.Calendly.initInlineWidget({
-        url: CALENDLY_WIDGET_URL,
-        parentElement: widgetElement,
-      });
-    };
-
-    const handleScriptError = () => {
-      if (isMounted) setLoadError(true);
-    };
-
-    if (!document.querySelector(`link[href="${CALENDLY_STYLESHEET_URL}"]`)) {
-      const stylesheet = document.createElement('link');
-      stylesheet.rel = 'stylesheet';
-      stylesheet.href = CALENDLY_STYLESHEET_URL;
-      document.head.appendChild(stylesheet);
-    }
-
-    if (window.Calendly?.initInlineWidget) {
-      initializeWidget();
-    } else {
-      let script = document.querySelector(`script[src="${CALENDLY_SCRIPT_URL}"]`);
-      if (!script) {
-        script = document.createElement('script');
-        script.src = CALENDLY_SCRIPT_URL;
-        script.async = true;
-      }
-
-      script.addEventListener('load', initializeWidget, { once: true });
-      script.addEventListener('error', handleScriptError, { once: true });
-
-      if (!script.parentElement) document.body.appendChild(script);
-    }
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
   return (
     <div
       className={`calendly-outer-card group relative mx-auto w-full max-w-[940px] overflow-hidden rounded-[24px] border border-white/20 bg-[radial-gradient(ellipse_at_100%_0%,rgba(85,182,200,0.22),transparent_48%),radial-gradient(ellipse_at_0%_100%,rgba(35,118,140,0.18),transparent_50%),linear-gradient(135deg,rgba(255,255,255,0.14),rgba(8,18,32,0.72)_48%,rgba(20,68,87,0.52))] shadow-[0_24px_70px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.18)] backdrop-blur-2xl transition-all duration-500 hover:border-[#70d2e3]/45 ${className}`}
@@ -105,28 +49,12 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
         </aside>
 
         <div className="min-w-0 bg-[#07101c]/35">
-          {!loadError ? (
-            <div
-              ref={widgetRef}
-              className="calendly-inline-widget relative z-10 w-full"
-            />
-          ) : (
-            <div className="flex min-h-[700px] flex-col items-center justify-center px-6 text-center">
-              <p className="mb-2 text-lg font-semibold text-white">Calendar unavailable</p>
-              <p className="mb-6 max-w-sm text-sm leading-6 text-white/65">
-                The booking calendar couldn't load. You can still choose a time directly on Calendly.
-              </p>
-              <a
-                href={CALENDLY_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-2 rounded-full border border-[#70d2e3]/50 bg-[#70d2e3]/10 px-5 py-2.5 text-sm font-semibold text-[#a6f2fa] transition hover:bg-[#70d2e3]/20"
-              >
-                Open Calendly
-                <ArrowUpRight size={16} />
-              </a>
-            </div>
-          )}
+          <iframe
+            title="Schedule a discussion with MTMS Engineering"
+            src={CALENDLY_WIDGET_URL}
+            className="block h-[700px] w-full min-w-[320px] border-0"
+            loading="lazy"
+          />
         </div>
       </div>
     </div>
