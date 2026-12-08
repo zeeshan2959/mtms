@@ -1,7 +1,7 @@
 import { CalendarDays, Globe2 } from 'lucide-react';
 
 const CALENDLY_WIDGET_URL =
-  'https://calendly.com/mqmtms/discussion-with-mtms-engineering?background_color=07101c&text_color=f4fbff&primary_color=70d2e3&hide_event_type_details=1&hide_landing_page_details=1&hide_gdpr_banner=1';
+  'https://calendly.com/mqmtms/discussion-with-mtms-engineering?background_color=0d2939&text_color=f4fbff&primary_color=70d2e3&hide_event_type_details=1&hide_landing_page_details=1&hide_gdpr_banner=1';
 
 export default function CalendlyEmbed({ className = '', style = {} }) {
   return (
