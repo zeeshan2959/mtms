@@ -1,27 +1,53 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { Clock, Video, Calendar, ChevronLeft, ChevronRight, ArrowLeft, CheckCircle2, Globe } from 'lucide-react';
 import imgLogo from '/Logo.svg';
 import {
   OFFICE_TIMEZONES,
   getDefaultOfficeTimeZone,
+  getOfficeByTimeZone,
   formatLiveOfficeTime,
   convertSlotToTimeZone,
+  isSlotInPast,
+  getFirstAvailableSlot,
+  resolveSlotForTimeZoneSwitch,
 } from '../../lib/timezoneUtils';
 import { sendContactEmail, buildMailtoHref } from '../../lib/sendContactEmail';
+import {
+  NOTES_MAX_LENGTH,
+  validateSchedulerField,
+  validateSchedulerDetails,
+} from '../../lib/formValidation';
+import {
+  getDefaultCountryIsoForTimeZone,
+  formatFullPhoneNumber,
+} from '../../lib/countryCodes';
 import FormStatusBanner from './FormStatusBanner';
-
-const TIME_SLOTS = [
-  '09:00 AM',
-  '10:00 AM',
-  '11:00 AM',
-  '01:30 PM',
-  '02:30 PM',
-  '03:30 PM',
-  '04:30 PM',
-  '05:30 PM',
-];
+import FieldError from './FieldError';
+import PhoneNumberField from './PhoneNumberField';
 
 const DAYS_OF_WEEK = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+const SCHEDULER_FIELD_ORDER = ['name', 'email', 'phone', 'notes'];
+
+function createInitialFormData(timeZone) {
+  return {
+    name: '',
+    email: '',
+    phoneCountry: getDefaultCountryIsoForTimeZone(timeZone),
+    phone: '',
+    notes: '',
+  };
+}
+
+const INPUT_BASE_CLASS =
+  'w-full rounded-xl border bg-white/[0.08] px-4 py-2.5 text-sm font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-xl transition placeholder:text-white/45 focus:bg-white/[0.12] focus:outline-none focus:ring-2';
+
+function getInputClassName(hasError) {
+  return `${INPUT_BASE_CLASS} ${
+    hasError
+      ? 'border-rose-400/75 focus:border-rose-400 focus:ring-rose-400/25'
+      : 'border-white/15 hover:border-white/25 focus:border-[#70d2e3]/65 focus:ring-[#70d2e3]/20'
+  }`;
+}
 
 function getDefaultBookingDate() {
   const d = new Date();
@@ -30,24 +56,26 @@ function getDefaultBookingDate() {
 }
 
 export default function CalendlyEmbed({ className = '', style = {} }) {
+  const [selectedTimeZone, setSelectedTimeZone] = useState(getDefaultOfficeTimeZone);
   const [selectedDate, setSelectedDate] = useState(getDefaultBookingDate);
   const [currentDate, setCurrentDate] = useState(() => {
     const initial = getDefaultBookingDate();
     return new Date(initial.getFullYear(), initial.getMonth(), 1);
   });
-  const [selectedTime, setSelectedTime] = useState('10:00 AM');
-  const [selectedTimeZone, setSelectedTimeZone] = useState(getDefaultOfficeTimeZone);
   const [now, setNow] = useState(() => new Date());
+  const [selectedTime, setSelectedTime] = useState(() =>
+    getFirstAvailableSlot(getDefaultBookingDate(), getDefaultOfficeTimeZone(), new Date())
+  );
   const [step, setStep] = useState('datetime'); // 'datetime' | 'details' | 'confirmed'
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
+  const [slotError, setSlotError] = useState('');
 
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    notes: '',
-  });
+  const [formData, setFormData] = useState(() => createInitialFormData(getDefaultOfficeTimeZone()));
+  const [hasManualPhoneCountry, setHasManualPhoneCountry] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [touchedFields, setTouchedFields] = useState({});
+  const fieldRefs = useRef({});
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 15000);
@@ -55,7 +83,7 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
   }, []);
 
   const activeOffice = useMemo(
-    () => OFFICE_TIMEZONES.find((tz) => tz.timeZone === selectedTimeZone) ?? OFFICE_TIMEZONES[0],
+    () => getOfficeByTimeZone(selectedTimeZone),
     [selectedTimeZone]
   );
 
@@ -124,13 +152,17 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
     return days;
   }, [year, month]);
 
-  const handlePrevMonth = () => {
-    const prev = new Date(year, month - 1, 1);
+  const isPrevMonthDisabled = useMemo(() => {
     const today = new Date();
-    if (prev.getFullYear() < today.getFullYear() || (prev.getFullYear() === today.getFullYear() && prev.getMonth() < today.getMonth())) {
-      return;
-    }
-    setCurrentDate(prev);
+    return (
+      year < today.getFullYear() ||
+      (year === today.getFullYear() && month <= today.getMonth())
+    );
+  }, [year, month]);
+
+  const handlePrevMonth = () => {
+    if (isPrevMonthDisabled) return;
+    setCurrentDate(new Date(year, month - 1, 1));
   };
 
   const handleNextMonth = () => {
@@ -146,6 +178,74 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
     );
   };
 
+  const slotStates = useMemo(
+    () =>
+      activeOffice.slots.map((slot) => ({
+        slot,
+        isPast: isSlotInPast(selectedDate, slot, selectedTimeZone, now),
+      })),
+    [activeOffice.slots, selectedDate, selectedTimeZone, now]
+  );
+
+  const hasAvailableSlot = slotStates.some((item) => !item.isPast);
+
+  const handleDateSelect = (nextDate) => {
+    setSelectedDate(nextDate);
+    setSlotError('');
+    const currentStillValid =
+      selectedTime &&
+      activeOffice.slots.includes(selectedTime) &&
+      !isSlotInPast(nextDate, selectedTime, selectedTimeZone, now);
+    if (!currentStillValid) {
+      setSelectedTime(getFirstAvailableSlot(nextDate, selectedTimeZone, now));
+    }
+  };
+
+  const handleTimeZoneChange = (nextTimeZone) => {
+    if (nextTimeZone === selectedTimeZone) return;
+    const nextSlot = resolveSlotForTimeZoneSwitch({
+      calendarDate: selectedDate,
+      currentSlot: selectedTime,
+      fromTimeZone: selectedTimeZone,
+      toTimeZone: nextTimeZone,
+      referenceDate: now,
+    });
+    setSelectedTimeZone(nextTimeZone);
+    setSelectedTime(nextSlot);
+    setSlotError('');
+    if (!hasManualPhoneCountry) {
+      const nextCountry = getDefaultCountryIsoForTimeZone(nextTimeZone);
+      const nextFormData = { ...formData, phoneCountry: nextCountry };
+      setFormData(nextFormData);
+      if (touchedFields.phone || fieldErrors.phone || formData.phone) {
+        setFieldErrors((prev) => ({
+          ...prev,
+          phone: validateSchedulerField('phone', formData.phone, nextFormData),
+        }));
+      }
+    }
+  };
+
+  const handleNextStep = () => {
+    const currentNow = new Date();
+    if (!selectedDate || !selectedTime || isSlotInPast(selectedDate, selectedTime, selectedTimeZone, currentNow)) {
+      const fallback = getFirstAvailableSlot(selectedDate, selectedTimeZone, currentNow);
+      if (fallback !== selectedTime) {
+        setSelectedTime(fallback);
+      }
+      setSlotError(
+        fallback
+          ? 'Your previously selected slot has passed. Please pick an available time slot.'
+          : 'All slots for this date have passed. Please choose another date.'
+      );
+      return;
+    }
+
+    setSlotError('');
+    setSubmitError(null);
+    setStep('details');
+  };
+
   const formattedSelectedDate = useMemo(() => {
     if (!selectedDate) return '';
     return selectedDate.toLocaleDateString('default', {
@@ -157,6 +257,8 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
   }, [selectedDate]);
 
   const slotSummary = useMemo(() => {
+    if (!selectedDate || !selectedTime) return null;
+
     const activeSlot = convertSlotToTimeZone(
       selectedDate,
       selectedTime,
@@ -182,17 +284,74 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
       'Europe/Rome'
     );
 
+    if (!activeSlot || !pairedSlot || !pakistanSlot || !italySlot) return null;
     return { activeSlot, pairedSlot, pakistanSlot, italySlot };
   }, [selectedDate, selectedTime, selectedTimeZone, pairedOffice.timeZone]);
 
+  const handleFieldChange = (field, value) => {
+    const nextFormData = { ...formData, [field]: value };
+    setFormData(nextFormData);
+    if (submitError) {
+      setSubmitError(null);
+    }
+    if (touchedFields[field] || fieldErrors[field]) {
+      const nextError = validateSchedulerField(field, value, nextFormData);
+      setFieldErrors((prev) => ({ ...prev, [field]: nextError }));
+    }
+  };
+
+  const handlePhoneCountryChange = (nextCountryIso) => {
+    setHasManualPhoneCountry(true);
+    const nextFormData = { ...formData, phoneCountry: nextCountryIso };
+    setFormData(nextFormData);
+    if (submitError) {
+      setSubmitError(null);
+    }
+    if (touchedFields.phone || fieldErrors.phone || formData.phone) {
+      const nextError = validateSchedulerField('phone', formData.phone, nextFormData);
+      setFieldErrors((prev) => ({ ...prev, phone: nextError }));
+    }
+  };
+
+  const handleFieldBlur = (field) => {
+    setTouchedFields((prev) => ({ ...prev, [field]: true }));
+    const nextError = validateSchedulerField(field, formData[field], formData);
+    setFieldErrors((prev) => ({ ...prev, [field]: nextError }));
+  };
+
   const handleScheduleSubmit = async (e) => {
     e.preventDefault();
-    setIsSubmitting(true);
     setSubmitError(null);
+
+    const currentNow = new Date();
+    if (
+      !selectedDate ||
+      !selectedTime ||
+      !slotSummary ||
+      isSlotInPast(selectedDate, selectedTime, selectedTimeZone, currentNow)
+    ) {
+      setSlotError('Please select a valid upcoming date and time slot.');
+      setStep('datetime');
+      return;
+    }
+
+    const { isValid, errors } = validateSchedulerDetails(formData);
+    setTouchedFields({ name: true, email: true, phone: true, notes: true });
+    setFieldErrors(errors);
+
+    if (!isValid) {
+      const firstInvalidField = SCHEDULER_FIELD_ORDER.find((field) => Boolean(errors[field]));
+      if (firstInvalidField) {
+        fieldRefs.current[firstInvalidField]?.focus();
+      }
+      return;
+    }
+
+    setIsSubmitting(true);
 
     const trimmedName = formData.name.trim();
     const trimmedEmail = formData.email.trim();
-    const trimmedPhone = formData.phone.trim() || 'Not provided';
+    const trimmedPhone = formatFullPhoneNumber(formData.phoneCountry, formData.phone);
     const trimmedNotes = formData.notes.trim() || 'No additional notes provided.';
     const pakistanTimeLabel = `${slotSummary.pakistanSlot.time} (${slotSummary.pakistanSlot.dateLabel}, ${slotSummary.pakistanSlot.offset})`;
     const italyTimeLabel = `${slotSummary.italySlot.time} (${slotSummary.italySlot.dateLabel}, ${slotSummary.italySlot.offset})`;
@@ -311,7 +470,7 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
               </div>
 
               {/* Selected Slot Badge if selected */}
-              {selectedDate && selectedTime && (
+              {selectedDate && selectedTime && slotSummary && (
                 <div className="flex items-start gap-2.5 text-[#9ef0fa] pt-3 border-t border-white/10 font-medium">
                   <Calendar size={16} className="text-[#70d2e3] shrink-0 mt-0.5" />
                   <div className="leading-tight space-y-1">
@@ -391,9 +550,10 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    disabled={isPrevMonthDisabled}
                     onClick={handlePrevMonth}
                     aria-label="Previous Month"
-                    className="p-1.5 rounded-lg border border-white/15 bg-white/[0.05] text-white/75 hover:bg-white/15 hover:text-white transition disabled:opacity-25"
+                    className="p-1.5 rounded-lg border border-white/15 bg-white/[0.05] text-white/75 hover:bg-white/15 hover:text-white transition disabled:opacity-25 disabled:cursor-not-allowed"
                   >
                     <ChevronLeft size={16} />
                   </button>
@@ -429,7 +589,7 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                       key={idx}
                       type="button"
                       disabled={!isCurrent || isPast}
-                      onClick={() => setSelectedDate(item.date)}
+                      onClick={() => handleDateSelect(item.date)}
                       className={`h-9 w-full rounded-xl text-xs font-semibold transition-all duration-200 flex items-center justify-center ${
                         isSelected
                           ? 'bg-[#70d2e3] text-[#06070c] shadow-[0_0_16px_rgba(112,210,227,0.55)] scale-105'
@@ -446,19 +606,30 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
 
               {/* Time Slots Section */}
               <div className="mt-6 pt-5 border-t border-white/10">
-                <p className="text-xs font-semibold text-white/80 mb-3 font-sans">
-                  Available Slots for {selectedDate.toLocaleDateString('default', { month: 'short', day: 'numeric' })}
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {TIME_SLOTS.map((slot) => {
-                    const isPicked = slot === selectedTime;
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3 font-sans">
+                  <p className="text-xs font-semibold text-white/80">
+                    Available Slots for {selectedDate.toLocaleDateString('default', { month: 'short', day: 'numeric' })}
+                  </p>
+                  <span className="text-[11px] font-medium text-[#70d2e3]">
+                    {activeOffice.country} · {activeOffice.hoursLabel} · 30 min
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2">
+                  {slotStates.map(({ slot, isPast }) => {
+                    const isPicked = !isPast && slot === selectedTime;
                     return (
                       <button
                         key={slot}
                         type="button"
-                        onClick={() => setSelectedTime(slot)}
-                        className={`rounded-xl px-2.5 py-2 text-xs font-medium transition-all duration-200 border ${
-                          isPicked
+                        disabled={isPast}
+                        onClick={() => {
+                          setSelectedTime(slot);
+                          setSlotError('');
+                        }}
+                        className={`rounded-xl px-2.5 py-2 text-xs font-medium whitespace-nowrap transition-all duration-200 border ${
+                          isPast
+                            ? 'border-white/10 bg-white/[0.03] text-white/25 cursor-not-allowed line-through'
+                            : isPicked
                             ? 'border-[#70d2e3] bg-[#70d2e3]/20 text-[#9ef0fa] shadow-[inset_0_1px_0_rgba(112,210,227,0.4)]'
                             : 'border-white/15 bg-white/[0.06] text-white/85 hover:border-white/30 hover:bg-white/[0.12]'
                         }`}
@@ -469,6 +640,12 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                     );
                   })}
                 </div>
+                {!hasAvailableSlot && (
+                  <p className="mt-2.5 text-xs text-amber-200/90 font-sans">
+                    All {activeOffice.country} slots for today have passed. Please choose an upcoming date.
+                  </p>
+                )}
+                <FieldError id="scheduler-slot-error" message={slotError} />
               </div>
 
               {/* Time Zone Selector: Pakistan & Italy */}
@@ -488,7 +665,7 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                         key={office.id}
                         type="button"
                         aria-pressed={isActive}
-                        onClick={() => setSelectedTimeZone(office.timeZone)}
+                        onClick={() => handleTimeZoneChange(office.timeZone)}
                         className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left transition-all duration-200 ${
                           isActive
                             ? 'border-[#70d2e3] bg-[#70d2e3]/20 text-white shadow-[inset_0_1px_0_rgba(112,210,227,0.35)]'
@@ -499,6 +676,9 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                           <p className="text-xs font-semibold leading-tight">{office.country}</p>
                           <p className="text-[10px] text-white/55 mt-0.5">
                             {office.city} · {office.live.offset}
+                          </p>
+                          <p className="text-[10px] text-[#70d2e3]/85 mt-0.5">
+                            Slots: {office.hoursLabel}
                           </p>
                         </div>
                         <span className={`text-xs font-semibold tabular-nums ${isActive ? 'text-[#9ef0fa]' : 'text-white/75'}`}>
@@ -513,11 +693,9 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
               {/* Next Button */}
               <button
                 type="button"
-                onClick={() => {
-                  setSubmitError(null);
-                  setStep('details');
-                }}
-                className="mt-6 w-full rounded-full border border-white/35 bg-[linear-gradient(120deg,rgba(85,182,200,0.45),rgba(17,66,85,0.7))] py-2.5 text-sm font-semibold text-white shadow-[0_10px_28px_rgba(0,0,0,0.2),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl transition-all duration-300 hover:border-[#70d2e3]/70 hover:shadow-[0_14px_32px_rgba(0,0,0,0.28),0_0_20px_rgba(85,182,200,0.2)] focus:outline-none"
+                disabled={!hasAvailableSlot}
+                onClick={handleNextStep}
+                className="mt-6 w-full rounded-full border border-white/35 bg-[linear-gradient(120deg,rgba(85,182,200,0.45),rgba(17,66,85,0.7))] py-2.5 text-sm font-semibold text-white shadow-[0_10px_28px_rgba(0,0,0,0.2),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl transition-all duration-300 hover:border-[#70d2e3]/70 hover:shadow-[0_14px_32px_rgba(0,0,0,0.28),0_0_20px_rgba(85,182,200,0.2)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
                 style={{ fontFamily: 'Poppins, sans-serif' }}
               >
                 Next: Enter Details
@@ -546,63 +724,109 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                 Please enter your details to reserve this discussion slot.
               </p>
 
-              <form onSubmit={handleScheduleSubmit} className="flex flex-col gap-3 font-sans">
+              <form noValidate onSubmit={handleScheduleSubmit} className="flex flex-col gap-3 font-sans">
                 <div>
-                  <label className="block text-xs font-medium text-white/80 mb-1">
+                  <label htmlFor="scheduler-name" className="block text-xs font-medium text-white/80 mb-1">
                     Name *
                   </label>
                   <input
+                    id="scheduler-name"
+                    ref={(el) => {
+                      fieldRefs.current.name = el;
+                    }}
                     required
                     type="text"
+                    autoComplete="name"
                     value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    onChange={(e) => handleFieldChange('name', e.target.value)}
+                    onBlur={() => handleFieldBlur('name')}
+                    aria-invalid={Boolean(fieldErrors.name)}
+                    aria-describedby={fieldErrors.name ? 'scheduler-name-error' : undefined}
                     placeholder="Your Full Name"
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.08] px-4 py-2.5 text-sm font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-xl transition placeholder:text-white/45 hover:border-white/25 focus:border-[#70d2e3]/65 focus:bg-white/[0.12] focus:outline-none focus:ring-2 focus:ring-[#70d2e3]/20"
+                    className={getInputClassName(Boolean(fieldErrors.name))}
                     style={{ fontFamily: 'Poppins, sans-serif' }}
                   />
+                  <FieldError id="scheduler-name-error" message={fieldErrors.name} />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-white/80 mb-1">
+                  <label htmlFor="scheduler-email" className="block text-xs font-medium text-white/80 mb-1">
                     Email *
                   </label>
                   <input
+                    id="scheduler-email"
+                    ref={(el) => {
+                      fieldRefs.current.email = el;
+                    }}
                     required
                     type="email"
+                    autoComplete="email"
                     value={formData.email}
-                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                    onChange={(e) => handleFieldChange('email', e.target.value)}
+                    onBlur={() => handleFieldBlur('email')}
+                    aria-invalid={Boolean(fieldErrors.email)}
+                    aria-describedby={fieldErrors.email ? 'scheduler-email-error' : undefined}
                     placeholder="your.email@example.com"
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.08] px-4 py-2.5 text-sm font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-xl transition placeholder:text-white/45 hover:border-white/25 focus:border-[#70d2e3]/65 focus:bg-white/[0.12] focus:outline-none focus:ring-2 focus:ring-[#70d2e3]/20"
+                    className={getInputClassName(Boolean(fieldErrors.email))}
                     style={{ fontFamily: 'Poppins, sans-serif' }}
                   />
+                  <FieldError id="scheduler-email-error" message={fieldErrors.email} />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-white/80 mb-1">
+                  <label htmlFor="scheduler-phone" className="block text-xs font-medium text-white/80 mb-1">
                     Phone Number (Optional)
                   </label>
-                  <input
-                    type="text"
+                  <PhoneNumberField
+                    id="scheduler-phone"
+                    name="phone"
+                    countryIso={formData.phoneCountry}
+                    onCountryChange={handlePhoneCountryChange}
                     value={formData.phone}
-                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                    placeholder="+1 234 567 8900"
-                    className="w-full rounded-xl border border-white/15 bg-white/[0.08] px-4 py-2.5 text-sm font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-xl transition placeholder:text-white/45 hover:border-white/25 focus:border-[#70d2e3]/65 focus:bg-white/[0.12] focus:outline-none focus:ring-2 focus:ring-[#70d2e3]/20"
-                    style={{ fontFamily: 'Poppins, sans-serif' }}
+                    onChange={(digits) => handleFieldChange('phone', digits)}
+                    onBlur={() => handleFieldBlur('phone')}
+                    hasError={Boolean(fieldErrors.phone)}
+                    describedBy={fieldErrors.phone ? 'scheduler-phone-error' : undefined}
+                    inputRef={(el) => {
+                      fieldRefs.current.phone = el;
+                    }}
                   />
+                  <FieldError id="scheduler-phone-error" message={fieldErrors.phone} />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-white/80 mb-1">
-                    Please share anything that will help prepare for our meeting.
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label htmlFor="scheduler-notes" className="block text-xs font-medium text-white/80">
+                      Please share anything that will help prepare for our meeting.
+                    </label>
+                    {formData.notes.length > 0 && (
+                      <span
+                        className={`text-[11px] tabular-nums ${
+                          formData.notes.trim().length > NOTES_MAX_LENGTH
+                            ? 'text-rose-300'
+                            : 'text-white/45'
+                        }`}
+                      >
+                        {formData.notes.trim().length}/{NOTES_MAX_LENGTH}
+                      </span>
+                    )}
+                  </div>
                   <textarea
+                    id="scheduler-notes"
+                    ref={(el) => {
+                      fieldRefs.current.notes = el;
+                    }}
                     rows={3}
                     value={formData.notes}
-                    onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                    onChange={(e) => handleFieldChange('notes', e.target.value)}
+                    onBlur={() => handleFieldBlur('notes')}
+                    aria-invalid={Boolean(fieldErrors.notes)}
+                    aria-describedby={fieldErrors.notes ? 'scheduler-notes-error' : undefined}
                     placeholder="Brief agenda, topics, or system requirements..."
-                    className="w-full resize-none rounded-xl border border-white/15 bg-white/[0.08] px-4 py-2.5 text-sm font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-xl transition placeholder:text-white/45 hover:border-white/25 focus:border-[#70d2e3]/65 focus:bg-white/[0.12] focus:outline-none focus:ring-2 focus:ring-[#70d2e3]/20"
+                    className={`${getInputClassName(Boolean(fieldErrors.notes))} resize-none`}
                     style={{ fontFamily: 'Poppins, sans-serif' }}
                   />
+                  <FieldError id="scheduler-notes-error" message={fieldErrors.notes} />
                 </div>
 
                 <button
@@ -635,30 +859,40 @@ export default function CalendlyEmbed({ className = '', style = {} }) {
                 <span className="text-[#9ef0fa] font-semibold">{formData.email}</span> has been emailed to MTMS Engineering.
               </p>
 
-              <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-white/[0.06] p-4 text-left space-y-2 mb-6">
-                <div className="flex items-center gap-2 text-xs text-white/80">
-                  <Calendar size={14} className="text-[#70d2e3]" />
-                  <span>{formattedSelectedDate}</span>
-                </div>
-                <div className="flex items-start gap-2 text-xs text-white/80">
-                  <Clock size={14} className="text-[#70d2e3] shrink-0 mt-0.5" />
-                  <div className="space-y-0.5">
-                    <p>Pakistan: {slotSummary.pakistanSlot.time} ({slotSummary.pakistanSlot.dateLabel}, {slotSummary.pakistanSlot.offset})</p>
-                    <p className="text-white/65">Italy: {slotSummary.italySlot.time} ({slotSummary.italySlot.dateLabel}, {slotSummary.italySlot.offset})</p>
+              {slotSummary && (
+                <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-white/[0.06] p-4 text-left space-y-2 mb-6">
+                  <div className="flex items-center gap-2 text-xs text-white/80">
+                    <Calendar size={14} className="text-[#70d2e3]" />
+                    <span>{formattedSelectedDate}</span>
+                  </div>
+                  <div className="flex items-start gap-2 text-xs text-white/80">
+                    <Clock size={14} className="text-[#70d2e3] shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p>Pakistan: {slotSummary.pakistanSlot.time} ({slotSummary.pakistanSlot.dateLabel}, {slotSummary.pakistanSlot.offset})</p>
+                      <p className="text-white/65">Italy: {slotSummary.italySlot.time} ({slotSummary.italySlot.dateLabel}, {slotSummary.italySlot.offset})</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs text-white/80">
+                    <Video size={14} className="text-[#70d2e3]" />
+                    <span>Web conferencing link will be sent prior to call</span>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 text-xs text-white/80">
-                  <Video size={14} className="text-[#70d2e3]" />
-                  <span>Web conferencing link will be sent prior to call</span>
-                </div>
-              </div>
+              )}
 
               <button
                 type="button"
                 onClick={() => {
+                  const resetNow = new Date();
                   setSubmitError(null);
+                  setSlotError('');
+                  setFieldErrors({});
+                  setTouchedFields({});
                   setStep('datetime');
-                  setFormData({ name: '', email: '', phone: '', notes: '' });
+                  setHasManualPhoneCountry(false);
+                  setFormData(createInitialFormData(selectedTimeZone));
+                  setSelectedTime(
+                    getFirstAvailableSlot(selectedDate, selectedTimeZone, resetNow)
+                  );
                 }}
                 className="text-xs font-semibold text-[#70d2e3] hover:underline transition"
               >

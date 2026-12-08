@@ -1,3 +1,24 @@
+/**
+ * Generate 12-hour time slot labels between start and end times at a fixed minute interval.
+ */
+export function generateTimeSlots(startHour24, startMinute, endHour24, endMinute, stepMinutes = 30) {
+  const slots = [];
+  const startTotal = startHour24 * 60 + startMinute;
+  const endTotal = endHour24 * 60 + endMinute;
+
+  for (let total = startTotal; total <= endTotal; total += stepMinutes) {
+    const hour24 = Math.floor(total / 60);
+    const minute = total % 60;
+    const modifier = hour24 >= 12 ? 'PM' : 'AM';
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    slots.push(
+      `${String(hour12).padStart(2, '0')}:${String(minute).padStart(2, '0')} ${modifier}`
+    );
+  }
+
+  return slots;
+}
+
 export const OFFICE_TIMEZONES = [
   {
     id: 'pakistan',
@@ -5,6 +26,8 @@ export const OFFICE_TIMEZONES = [
     city: 'Karachi / Islamabad',
     timeZone: 'Asia/Karachi',
     code: 'PK',
+    hoursLabel: '12:00 PM – 09:00 PM',
+    slots: generateTimeSlots(12, 0, 21, 0, 30),
   },
   {
     id: 'italy',
@@ -12,8 +35,14 @@ export const OFFICE_TIMEZONES = [
     city: 'Rome / Milan',
     timeZone: 'Europe/Rome',
     code: 'IT',
+    hoursLabel: '08:00 AM – 05:00 PM',
+    slots: generateTimeSlots(8, 0, 17, 0, 30),
   },
 ];
+
+export function getOfficeByTimeZone(timeZone) {
+  return OFFICE_TIMEZONES.find((tz) => tz.timeZone === timeZone) ?? OFFICE_TIMEZONES[0];
+}
 
 /**
  * Resolve the initial scheduler timezone, keeping Pakistan as the default
@@ -121,8 +150,16 @@ function getTimeZoneOffsetMs(date, timeZone) {
  * Parse a 12-hour slot string such as "10:00 AM" into 24-hour components.
  */
 export function parse12HourSlot(slot) {
-  const [rawTime, modifier] = slot.split(' ');
-  let [hours, minutes] = rawTime.split(':').map(Number);
+  if (typeof slot !== 'string') return null;
+  const normalized = slot.replace(/\s+/g, ' ').trim();
+  const match = normalized.match(/^(\d{1,2}):(\d{2})\s(AM|PM)$/i);
+  if (!match) return null;
+
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const modifier = match[3].toUpperCase();
+
+  if (hours < 1 || hours > 12 || minutes < 0 || minutes > 59) return null;
   if (modifier === 'PM' && hours < 12) hours += 12;
   if (modifier === 'AM' && hours === 12) hours = 0;
   return { hours, minutes };
@@ -133,7 +170,13 @@ export function parse12HourSlot(slot) {
  * an exact UTC Date instant, accounting for daylight saving rules on that date.
  */
 export function zonedSlotToDate(calendarDate, slot12h, sourceTimeZone) {
-  const { hours, minutes } = parse12HourSlot(slot12h);
+  if (!(calendarDate instanceof Date) || Number.isNaN(calendarDate.getTime())) {
+    return null;
+  }
+  const parsed = parse12HourSlot(slot12h);
+  if (!parsed) return null;
+
+  const { hours, minutes } = parsed;
   const year = calendarDate.getFullYear();
   const month = calendarDate.getMonth();
   const day = calendarDate.getDate();
@@ -147,17 +190,73 @@ export function zonedSlotToDate(calendarDate, slot12h, sourceTimeZone) {
 }
 
 /**
+ * Return true if the slot on calendarDate in timeZone is at or before referenceDate.
+ */
+export function isSlotInPast(calendarDate, slot12h, timeZone, referenceDate = new Date()) {
+  const instant = zonedSlotToDate(calendarDate, slot12h, timeZone);
+  if (!instant) return true;
+  return instant.getTime() <= referenceDate.getTime();
+}
+
+/**
+ * Return the first non-past slot for calendarDate in timeZone, or '' if none remain.
+ */
+export function getFirstAvailableSlot(calendarDate, timeZone, referenceDate = new Date()) {
+  const office = getOfficeByTimeZone(timeZone);
+  return office.slots.find((slot) => !isSlotInPast(calendarDate, slot, timeZone, referenceDate)) ?? '';
+}
+
+/**
+ * Pick the matching (or nearest available) slot when switching between office timezones.
+ */
+export function resolveSlotForTimeZoneSwitch({
+  calendarDate,
+  currentSlot,
+  fromTimeZone,
+  toTimeZone,
+  referenceDate = new Date(),
+}) {
+  const targetOffice = getOfficeByTimeZone(toTimeZone);
+  const availableSlots = targetOffice.slots.filter(
+    (slot) => !isSlotInPast(calendarDate, slot, toTimeZone, referenceDate)
+  );
+  if (availableSlots.length === 0) return '';
+
+  const currentInstant = zonedSlotToDate(calendarDate, currentSlot, fromTimeZone);
+  if (!currentInstant) return availableSlots[0];
+
+  let bestSlot = availableSlots[0];
+  let smallestDiff = Infinity;
+
+  for (const slot of availableSlots) {
+    const candidateInstant = zonedSlotToDate(calendarDate, slot, toTimeZone);
+    if (!candidateInstant) continue;
+    const diff = Math.abs(candidateInstant.getTime() - currentInstant.getTime());
+    if (diff < smallestDiff) {
+      smallestDiff = diff;
+      bestSlot = slot;
+    }
+  }
+
+  return bestSlot;
+}
+
+/**
  * Convert a chosen date + slot from sourceTimeZone into formatted details for targetTimeZone.
  */
 export function convertSlotToTimeZone(calendarDate, slot12h, sourceTimeZone, targetTimeZone) {
   const instant = zonedSlotToDate(calendarDate, slot12h, sourceTimeZone);
+  if (!instant) return null;
 
   const time = new Intl.DateTimeFormat('en-US', {
     timeZone: targetTimeZone,
     hour: '2-digit',
     minute: '2-digit',
     hour12: true,
-  }).format(instant);
+  })
+    .format(instant)
+    .replace(/\s+/g, ' ')
+    .trim();
 
   const dateLabel = new Intl.DateTimeFormat('en-US', {
     timeZone: targetTimeZone,
